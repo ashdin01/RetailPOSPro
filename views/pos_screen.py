@@ -1207,10 +1207,27 @@ class POSScreen(QMainWindow):
                 )
 
     @staticmethod
+    def _sold_at_local(txn: dict) -> str:
+        """Local 'YYYY-MM-DD HH:MM:SS' the sale was rung up, for BackOfficePro's
+        hourly report. transactions.created_at is stored in UTC (CURRENT_TIMESTAMP);
+        a sale just created (not yet re-read from the DB) has no created_at, so
+        'now' is used."""
+        from datetime import datetime, timezone
+        raw = txn.get('created_at')
+        try:
+            if raw:
+                dt = datetime.strptime(str(raw)[:19].replace("T", " "), "%Y-%m-%d %H:%M:%S")
+                return dt.replace(tzinfo=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            pass
+        return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    @staticmethod
     def _sale_sync_payload(txn: dict) -> dict:
         return {
             'reference':      txn['reference'],
             'sale_date':      txn['sale_date'],
+            'sold_at':        POSScreen._sold_at_local(txn),
             'operator':       txn['operator'],
             'payment_method': txn['payment_method'],
             'subtotal':       txn['subtotal'],
