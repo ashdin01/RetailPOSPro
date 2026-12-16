@@ -110,11 +110,16 @@ def create(
 def create_refund(
     operator: str,
     shift_id: int | None,
-    original_reference: str,
+    original_reference: str | None,
     lines: list,   # [{'barcode', 'description', 'qty', 'unit_price', 'tax_rate', 'line_total'}] — all POSITIVE
+    payment_method: str = 'CASH',
+    reason: str | None = None,
+    restock: bool | None = None,
 ) -> dict:
     """
-    Save a cash refund against a prior sale.
+    Save a refund: either against a prior sale (original_reference, always cash),
+    or without a receipt (original_reference=None, with a reason, whether the item
+    goes back into stock, and CASH or EFTPOS).
 
     lines are the items/quantities being refunded, in the same positive-number
     shape as a normal sale line (what the Refund dialog shows staff) — this
@@ -124,14 +129,18 @@ def create_refund(
     sale automatically via their existing SUM(total) — no new status value,
     no extra filtering to keep in sync across three call sites.
 
-    Refunds are always CASH (see hardware/eftpos.py — no card-refund
-    transaction type exists to automate one) and never carry a tendered/
-    change amount — the transaction's own (negative) total is the refunded
+    Refunds never carry a tendered/change amount — the transaction's own (negative) total is the refunded
     amount.
 
     Returns the saved refund transaction dict. Raises on DB error; nothing is
     committed if any step fails.
     """
+    if payment_method not in ('CASH', 'EFTPOS'):
+        raise ValueError(f"Refunds must be CASH or EFTPOS, got {payment_method!r}")
+    if original_reference is None and (not reason or restock is None):
+        raise ValueError("A refund without a receipt needs a reason and a stock choice")
+    restock_val = None if restock is None else int(restock)
+
     def _lt(item):
         return item.get('line_total', round(item['qty'] * item['unit_price'], 2))
 
@@ -160,12 +169,13 @@ def create_refund(
             INSERT INTO transactions
                 (reference, shift_id, operator, sale_date, payment_method,
                  subtotal, gst_amount, total, tendered, change_given, item_count,
-                 status, synced, transaction_type, refund_of_reference)
-            VALUES (?, ?, ?, ?, 'CASH', ?, ?, ?, 0, 0, ?, 'COMPLETED', 0, 'REFUND', ?)
+                 status, synced, transaction_type, refund_of_reference,
+                 refund_reason, refund_restock)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 'COMPLETED', 0, 'REFUND', ?, ?, ?)
         """, (
-            reference, shift_id, operator, sale_date,
+            reference, shift_id, operator, sale_date, payment_method,
             round(-subtotal, 2), round(-gst, 2), round(-total, 2), len(lines),
-            original_reference,
+            original_reference, reason, restock_val,
         ))
         txn_id = cur.lastrowid
 
@@ -189,8 +199,9 @@ def create_refund(
         conn.commit()
         return {
             'id': txn_id, 'reference': reference, 'sale_date': sale_date,
-            'operator': operator, 'payment_method': 'CASH',
+            'operator': operator, 'payment_method': payment_method,
             'transaction_type': 'REFUND', 'refund_of_reference': original_reference,
+            'refund_reason': reason, 'refund_restock': restock_val,
             'subtotal': round(-subtotal, 2), 'gst_amount': round(-gst, 2),
             'total': round(-total, 2), 'tendered': 0.0, 'change_given': 0.0,
             'items': [

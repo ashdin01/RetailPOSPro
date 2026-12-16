@@ -167,9 +167,9 @@ class _LinklyClient:
     # ── Transaction ───────────────────────────────────────────────────
 
     def purchase(self, amount_cents: int, txn_ref: str,
-                 cancel_flag: list | None = None) -> EFTPOSResult:
+                 cancel_flag: list | None = None, txn_type: str = "P") -> EFTPOSResult:
         """
-        Initiate a purchase and poll until complete.
+        Initiate a purchase (txn_type "P") or refund ("R") and poll until complete.
 
         Parameters
         ----------
@@ -192,7 +192,7 @@ class _LinklyClient:
         payload = {
             "Request": {
                 "Merchant":        self._merchant,
-                "TxnType":         "P",          # Purchase
+                "TxnType":         txn_type,
                 "AmtPurchase":     amount_cents,
                 "AmtCash":         0,
                 "AmtTip":          0,
@@ -364,6 +364,32 @@ def process_purchase(amount_cents: int, txn_ref: str = '',
             merchant = s.get('eftpos_merchant', '00') or '00',
         )
         return client.purchase(amount_cents, ref, cancel_flag)
+
+    return EFTPOSResult(EFTPOSResult.ERROR, message=f"Unknown protocol: {protocol}")
+
+
+def process_refund(amount_cents: int, txn_ref: str = '') -> EFTPOSResult:
+    """
+    Send a card refund to the terminal. Same contract as process_purchase, except
+    there is no cancel_flag: once a refund has been sent, abandoning it from the
+    till could leave money returned with nothing recorded. It is cancelled on the
+    terminal itself.
+    """
+    s        = _settings()
+    protocol = s.get('eftpos_protocol', 'manual')
+
+    if protocol == 'manual':
+        return EFTPOSResult('manual_required')
+
+    if protocol == 'linkly':
+        client = _LinklyClient(
+            host     = s.get('eftpos_host', 'localhost'),
+            port     = int(s.get('eftpos_port', '4443') or '4443'),
+            username = s.get('eftpos_username', ''),
+            password = s.get('eftpos_password', ''),
+            merchant = s.get('eftpos_merchant', '00') or '00',
+        )
+        return client.purchase(amount_cents, txn_ref or uuid.uuid4().hex[:16], txn_type="R")
 
     return EFTPOSResult(EFTPOSResult.ERROR, message=f"Unknown protocol: {protocol}")
 

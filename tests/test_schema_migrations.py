@@ -78,7 +78,7 @@ class TestNewDatabaseVersion:
             "SELECT value FROM settings WHERE key='schema_version'"
         ).fetchone()
         conn.close()
-        assert int(row['value']) == 6
+        assert int(row['value']) == 7
 
     def test_new_db_has_group_name_column(self, test_db):
         from database.connection import get_connection
@@ -127,7 +127,7 @@ class TestMigrateFromV1:
             "SELECT value FROM settings WHERE key='schema_version'"
         ).fetchone()
         conn.close()
-        assert int(row['value']) == 6
+        assert int(row['value']) == 7
 
     def test_adds_group_name_column(self, v1_db):
         from database.connection import get_connection
@@ -407,7 +407,7 @@ class TestMigrationIdempotency:
             "SELECT value FROM settings WHERE key='schema_version'"
         ).fetchone()
         conn.close()
-        assert int(row['value']) == 6
+        assert int(row['value']) == 7
 
     def test_v1_migration_twice_does_not_fail(self, v1_db):
         from database.connection import get_connection
@@ -420,4 +420,4 @@ class TestMigrationIdempotency:
             "SELECT value FROM settings WHERE key='schema_version'"
         ).fetchone()
         conn.close()
-        assert int(row['value']) == 6
+        assert int(row['value']) == 7

@@ -203,6 +203,28 @@ def post_sale(sale_data: dict) -> dict | None:
     return None
 
 
+def post_open_refund(refund_data: dict) -> dict | None:
+    """
+    Post a refund made without a receipt to BackOfficePro. A failure (including a
+    404 from a BackOfficePro too old to know this endpoint) leaves it in the retry
+    queue. Returns the response dict on success, None on failure.
+    """
+    try:
+        r = requests.post(
+            f"{_api_url()}/api/v1/pos/open-refund",
+            headers=_api_headers(),
+            json=refund_data,
+            timeout=_TIMEOUT,
+            verify=_ssl_verify(),
+        )
+        if r.status_code == 200:
+            return r.json()
+        logging.warning("[BOP API] post_open_refund HTTP %s: %s", r.status_code, r.text[:200])
+    except Exception as e:
+        logging.warning("[BOP API] post_open_refund: %s", e)
+    return None
+
+
 def post_refund(refund_data: dict) -> dict | None:
     """
     Post a cash refund to BackOfficePro.

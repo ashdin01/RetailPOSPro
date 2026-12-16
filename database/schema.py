@@ -36,7 +36,7 @@ INSERT OR IGNORE INTO settings (key, value) VALUES
     ('printer_protocol',  'manual'),
     ('printer_host',      ''),
     ('printer_port',      '9100'),
-    ('schema_version',       '6');
+    ('schema_version',       '7');
 
 CREATE TABLE IF NOT EXISTS operators (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -85,7 +85,10 @@ CREATE TABLE IF NOT EXISTS transactions (
     synced          INTEGER NOT NULL DEFAULT 0,
     created_at      DATETIME DEFAULT CURRENT_TIMESTAMP,
     transaction_type   TEXT NOT NULL DEFAULT 'SALE',
-    refund_of_reference TEXT
+    refund_of_reference TEXT,
+    -- Set only on a refund made without a receipt (no refund_of_reference)
+    refund_reason   TEXT,
+    refund_restock  INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_transactions_date   ON transactions(sale_date);
@@ -193,6 +196,16 @@ def _run_migrations(conn):
         if 'refund_of_reference' not in t_cols:
             conn.execute("ALTER TABLE transactions ADD COLUMN refund_of_reference TEXT")
         conn.execute("UPDATE settings SET value='6' WHERE key='schema_version'")
+        conn.commit()
+        version = 6
+
+    if version < 7:
+        t_cols = {r[1] for r in conn.execute("PRAGMA table_info(transactions)").fetchall()}
+        if 'refund_reason' not in t_cols:
+            conn.execute("ALTER TABLE transactions ADD COLUMN refund_reason TEXT")
+        if 'refund_restock' not in t_cols:
+            conn.execute("ALTER TABLE transactions ADD COLUMN refund_restock INTEGER")
+        conn.execute("UPDATE settings SET value='7' WHERE key='schema_version'")
         conn.commit()
 
 

@@ -476,15 +476,16 @@ class _EFTPOSDialog(QDialog):
     # Emitted from the background thread → main thread
     _result_signal = pyqtSignal(object)
 
-    def __init__(self, total: float, txn_ref: str, parent=None):
+    def __init__(self, total: float, txn_ref: str, parent=None, refund: bool = False):
         super().__init__(parent)
+        self._refund  = refund
         self._total   = total
         self._txn_ref = txn_ref
         self._result  = None
         self._cancel_flag = [False]
 
         self.setModal(True)
-        self.setWindowTitle("EFTPOS Payment")
+        self.setWindowTitle("EFTPOS Refund" if refund else "EFTPOS Payment")
         self.setFixedSize(480, 320)
         self.setStyleSheet(f"QDialog, QWidget {{ background: {_DARK_BG}; color: {_TEXT}; }}")
         self._result_signal.connect(self._on_result)
@@ -513,7 +514,8 @@ class _EFTPOSDialog(QDialog):
             self._build_linkly(lay)
 
     def _build_manual(self, lay):
-        hint = QLabel("Process payment on the EFTPOS terminal\nthen confirm the result below.")
+        what = "this REFUND" if self._refund else "payment"
+        hint = QLabel(f"Process {what} on the EFTPOS terminal\nthen confirm the result below.")
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hint.setStyleSheet(f"font-size: 15px; color: {_DIM};")
         lay.addWidget(hint)
@@ -574,6 +576,8 @@ class _EFTPOSDialog(QDialog):
         """)
         cancel_btn.clicked.connect(self._on_cancel)
         lay.addWidget(cancel_btn)
+        # A refund already sent can't safely be abandoned from the till.
+        cancel_btn.setVisible(not self._refund)
 
     def _tick_dots(self):
         patterns = ["●  ○  ○", "○  ●  ○", "○  ○  ●", "○  ●  ○"]
@@ -591,10 +595,18 @@ class _EFTPOSDialog(QDialog):
         cancel_flag  = self._cancel_flag
 
         def _run():
-            result = eftpos.process_purchase(amount_cents, self._txn_ref, cancel_flag)
+            if self._refund:
+                result = eftpos.process_refund(amount_cents, self._txn_ref)
+            else:
+                result = eftpos.process_purchase(amount_cents, self._txn_ref, cancel_flag)
             self._result_signal.emit(result)
 
         threading.Thread(target=_run, daemon=True).start()
+
+    def reject(self):
+        if self._refund and self._result is None and eftpos.get_protocol() != 'manual':
+            return
+        super().reject()
 
     # ── Handlers ──────────────────────────────────────────────────────
 
@@ -948,6 +960,17 @@ class POSScreen(QMainWindow):
         void_btn.clicked.connect(self._void_selected)
         bottom.addWidget(void_btn)
 
+        refund_btn = QPushButton("↩ Refund")
+        refund_btn.setFixedHeight(TOUCH_BTN_HEIGHT + 4)
+        refund_btn.setFixedWidth(120)
+        refund_btn.setStyleSheet(f"""
+            QPushButton {{ background: transparent; color: {_RED}; border: 1px solid {_RED};
+                           border-radius: 8px; font-size: 14px; font-weight: bold; }}
+            QPushButton:hover {{ background: #3a1010; }}
+        """)
+        refund_btn.clicked.connect(self._open_refund_without_receipt)
+        bottom.addWidget(refund_btn)
+
         clear_btn = QPushButton("✕ Clear")
         clear_btn.setFixedHeight(TOUCH_BTN_HEIGHT + 4)
         clear_btn.setFixedWidth(100)
@@ -1194,7 +1217,10 @@ class POSScreen(QMainWindow):
         pending = txn_model.get_pending_sync()
         for txn in pending:
             if txn.get('transaction_type') == 'REFUND':
-                result = bop.post_refund(self._refund_sync_payload(txn))
+                if txn.get('refund_of_reference'):
+                    result = bop.post_refund(self._refund_sync_payload(txn))
+                else:
+                    result = bop.post_open_refund(self._open_refund_sync_payload(txn))
             else:
                 result = bop.post_sale(self._sale_sync_payload(txn))
             if result and result.get('ok'):
@@ -1247,6 +1273,15 @@ class POSScreen(QMainWindow):
                 and not str(i.get('barcode', '')).startswith('__BUNDLE_')
             ],
         }
+
+    @staticmethod
+    def _open_refund_sync_payload(txn: dict) -> dict:
+        payload = POSScreen._refund_sync_payload(txn)
+        del payload['original_reference']
+        payload['payment_method'] = txn['payment_method']
+        payload['reason']         = txn['refund_reason']
+        payload['restock']        = bool(txn['refund_restock'])
+        return payload
 
     @staticmethod
     def _refund_sync_payload(txn: dict) -> dict:
@@ -1888,6 +1923,31 @@ class POSScreen(QMainWindow):
             if msg:
                 QMessageBox.warning(self, "EFTPOS", msg)
             self._scan_input.setFocus()
+
+    def _open_refund_without_receipt(self):
+        if not self._basket:
+            QMessageBox.information(
+                self, "Refund",
+                "Scan the item being returned, or type its PLU, then tap Refund.")
+            self._scan_input.setFocus()
+            return
+        if any(i.get('is_bundle_discount') for i in self._basket):
+            QMessageBox.information(
+                self, "Refund",
+                "These items have triggered a bundle deal, so the till can't tell what "
+                "the customer paid for each one.\n\nRefund them one at a time.")
+            return
+
+        from views.open_refund_dialog import OpenRefundDialog
+        dlg = OpenRefundDialog(
+            self._basket, self,
+            operator=self._operator.get('username', 'unknown'), shift_id=self._shift_id)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._basket.clear()
+            self._clear_pending_state()
+            self._refresh_basket_table()
+            threading.Thread(target=self._flush_sync_queue, daemon=True).start()
+        self._scan_input.setFocus()
 
     def _complete_sale(self, method: str, tendered: float, change: float):
         total = self._total()

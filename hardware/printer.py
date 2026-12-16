@@ -89,6 +89,8 @@ def print_receipt(txn: dict):
             p.text(f"{txn.get('reference', '')}\n")
             if txn.get('refund_of_reference'):
                 p.text(f"Original: {txn['refund_of_reference']}\n")
+            elif txn.get('refund_reason'):
+                p.text(f"No receipt: {txn['refund_reason']}\n")
         else:
             p.text(f"{txn.get('reference', '')}\n")
             p.set(bold=False)

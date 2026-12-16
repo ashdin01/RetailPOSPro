@@ -148,6 +148,11 @@ class TransactionDetailDialog(QDialog):
         meta.addWidget(_lbl(self._txn['payment_method'], color=pmt_color, bold=True))
         if self._txn.get('transaction_type') == 'REFUND':
             meta.addWidget(_lbl("REFUND", color=_RED, bold=True))
+            if self._txn.get('refund_reason'):
+                stock = ("back on the shelf" if self._txn.get('refund_restock')
+                         else "thrown out")
+                meta.addWidget(_lbl(f"No receipt — {self._txn['refund_reason']}, {stock}",
+                                    color=_DIM))
         state, sync_color, sync_tip = _sync_state(self._txn)
         sync_text = {"synced": "✓ Synced", "pending": "⏳ Pending", "stuck": "⚠ Failing to sync"}[state]
         sync_lbl = _lbl(sync_text, color=sync_color)
