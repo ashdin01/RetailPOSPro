@@ -100,6 +100,9 @@ def print_receipt(txn: dict):
             if line_total is None:
                 line_total = round(item['qty'] * item['unit_price'], 2)
             p.text(f"{item['qty']:g} x {item['description']}  {line_total:.2f}\n")
+            if not is_refund and item.get('normal_price'):
+                saved = item['qty'] * item['normal_price'] - line_total
+                p.text(f"   Special: was {item['normal_price']:.2f} ea, saved {saved:.2f}\n")
         total = txn.get('total', 0)
         if is_refund:
             p.text(f"\nTOTAL REFUNDED: {abs(total):.2f}\n\n")

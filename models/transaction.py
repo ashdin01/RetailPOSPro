@@ -78,11 +78,13 @@ def create(
 
         conn.executemany("""
             INSERT INTO transaction_lines
-                (transaction_id, barcode, description, qty, unit_price, tax_rate, line_total)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+                (transaction_id, barcode, description, qty, unit_price, tax_rate, line_total,
+                 discount)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """, [
             (txn_id, i['barcode'], i['description'],
-             i['qty'], i['unit_price'], i.get('tax_rate', 10.0), _lt(i))
+             i['qty'], i['unit_price'], i.get('tax_rate', 10.0), _lt(i),
+             i.get('discount', 0))
             for i in items
         ])
 
@@ -251,6 +253,55 @@ def get_refunded_qty_by_barcode(original_reference: str) -> dict:
         return {r['barcode']: r['refunded_qty'] for r in rows}
     finally:
         conn.close()
+
+
+def get_refundable_lines(original_txn: dict) -> list:
+    """What is still refundable on a sale, one entry per product:
+    {barcode, description, tax_rate, qty, remaining, paid_left, unit_price}.
+
+    paid_left is what the customer actually paid for the units not yet
+    refunded, after any bundle discount, so refunds can never exceed it.
+    """
+    lines = get_lines(original_txn['id'])
+    deals = [l for l in lines if l['barcode'] == 'BUNDLE-DISCOUNT']
+    items = [l for l in lines if l['barcode'] != 'BUNDLE-DISCOUNT']
+    paid = [l['line_total'] - l['discount'] for l in items]
+    # Sales saved before lines recorded their share: spread the discount by value.
+    gross = sum(l['line_total'] for l in items)
+    if deals and gross > 0 and not any(l['discount'] for l in items):
+        ratio = (gross + sum(l['line_total'] for l in deals)) / gross
+        paid = [l['line_total'] * ratio for l in items]
+
+    products = {}
+    for line, amount in zip(items, paid):
+        entry = products.setdefault(line['barcode'], {
+            'barcode': line['barcode'], 'description': line['description'],
+            'tax_rate': line['tax_rate'], 'qty': 0.0, 'paid': 0.0})
+        entry['qty'] = round(entry['qty'] + line['qty'], 3)
+        entry['paid'] += amount
+
+    conn = get_connection()
+    try:
+        refunded = {r['barcode']: (r['qty'], r['amount']) for r in conn.execute("""
+            SELECT tl.barcode, SUM(-tl.qty) AS qty, SUM(-tl.line_total) AS amount
+            FROM transactions t
+            JOIN transaction_lines tl ON tl.transaction_id = t.id
+            WHERE t.refund_of_reference = ? AND t.transaction_type = 'REFUND'
+            GROUP BY tl.barcode
+        """, (original_txn['reference'],)).fetchall()}
+    finally:
+        conn.close()
+
+    result = []
+    for barcode, entry in products.items():
+        qty, amount = refunded.get(barcode, (0.0, 0.0))
+        remaining = round(entry['qty'] - qty, 3)
+        if remaining <= 0:
+            continue
+        paid_left = max(0.0, round(entry.pop('paid') - amount, 2))
+        result.append({**entry, 'remaining': remaining, 'paid_left': paid_left,
+                       'unit_price': round(paid_left / remaining, 2)})
+    return result
 
 
 def get_history(

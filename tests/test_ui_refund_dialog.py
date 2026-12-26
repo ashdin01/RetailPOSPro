@@ -220,3 +220,52 @@ class TestRefundDialogConfirm:
         monkeypatch.setattr(drawer, 'open_drawer', lambda: opened.append(True))
         dlg._confirm()
         assert opened == []
+
+
+class TestMultiBuyRefunds:
+    """3 for $10 on a $4.00 item: each unit cost $3.33, not $4.00."""
+
+    def _sale(self):
+        lines = [
+            {'barcode': '111', 'description': 'Rings', 'qty': 3, 'unit_price': 4.0,
+             'tax_rate': 0.0, 'line_total': 12.0, 'discount': 2.0},
+            {'barcode': 'BUNDLE-DISCOUNT', 'description': '3 for $10', 'qty': 1,
+             'unit_price': -2.0, 'tax_rate': 0.0, 'line_total': -2.0},
+        ]
+        return txn_model.create("alice", None, lines, "CASH", 10.0, 10.0, 0.0)
+
+    def _refund(self, sale, qty):
+        line, = txn_model.get_refundable_lines(sale)
+        total = round(line['paid_left'] * qty / line['remaining'], 2)
+        txn_model.create_refund("alice", None, sale['reference'], [
+            {**line, 'qty': qty, 'line_total': total}])
+        return total
+
+    def test_discount_line_is_not_offered(self, qtbot, test_db):
+        dlg = RefundDialog(self._sale(), operator='alice', shift_id=None)
+        qtbot.addWidget(dlg)
+        assert dlg._table.rowCount() == 1
+        assert dlg._selected_lines()[0]['line_total'] == 10.0
+
+    def test_one_at_a_time_adds_up_to_what_was_paid(self, test_db):
+        sale = self._sale()
+        refunds = [self._refund(sale, 1) for _ in range(3)]
+        assert refunds[0] == 3.33
+        assert round(sum(refunds), 2) == 10.0
+        assert txn_model.get_refundable_lines(sale) == []
+
+    def test_sale_saved_before_shares_were_recorded(self, db_conn):
+        sale = self._sale()
+        db_conn.execute("UPDATE transaction_lines SET discount=0")
+        db_conn.commit()
+        line, = txn_model.get_refundable_lines(sale)
+        assert line['paid_left'] == 10.0
+
+    def test_history_says_fully_refunded(self, qtbot, test_db):
+        from PyQt6.QtWidgets import QLabel
+        from views.transaction_history import TransactionDetailDialog
+        sale = self._sale()
+        self._refund(sale, 3)
+        dlg = TransactionDetailDialog(txn_model.get_by_reference(sale['reference']))
+        qtbot.addWidget(dlg)
+        assert "Fully refunded" in [w.text() for w in dlg.findChildren(QLabel)]

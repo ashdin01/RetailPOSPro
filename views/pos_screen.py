@@ -39,6 +39,7 @@ from utils.format import currency, gst_from_total
 import models.product as product_model
 import models.transaction as txn_model
 import models.shift as shift_model
+import models.offers as offers_model
 import api.backoffice_client as bop
 import hardware.printer as printer
 import hardware.drawer as drawer
@@ -739,7 +740,8 @@ class POSScreen(QMainWindow):
         self._pending_qty = 0     # 0 means "none set"
         self._numpad_buf  = ""    # digits typed via on-screen numpad / keyboard
         self._overlay     = None  # SaleCompleteOverlay instance
-        self._bundles: list = []  # active bundles from BackOfficePro [{id, name, required_qty, price, eligible:[{barcode,unit_qty}]}]
+        self._specials: list = offers_model.load('specials')
+        self._bundles: list = offers_model.load('bundles')  # bundles from BackOfficePro [{id, name, required_qty, price, eligible:[{barcode,unit_qty}]}]
         self._last_bundle_key: tuple = ()  # dirty key — avoids re-running bundle logic when basket unchanged
         self._last_health_ok    = False  # most recent /health result
         self._pending_sync_count = 0     # most recent sync_queue depth
@@ -1211,7 +1213,13 @@ class POSScreen(QMainWindow):
         bundles = bop.fetch_bundles()
         if bundles is not None:
             self._bundles = bundles
+            offers_model.save('bundles', bundles)
             logging.info("[sync] Loaded %d bundle(s)", len(bundles))
+        specials = bop.fetch_specials()
+        if specials is not None:
+            self._specials = specials
+            offers_model.save('specials', specials)
+            logging.info("[sync] Loaded %d special(s)", len(specials))
 
     def _flush_sync_queue(self):
         pending = txn_model.get_pending_sync()
@@ -1426,7 +1434,10 @@ class POSScreen(QMainWindow):
             if product is None:
                 product = product_model.get_by_barcode(text)
             if product:
-                qty = self._scale_label_qty(product, label)
+                # A price label is converted at the price being charged, so the
+                # line still comes to the printed price while on special.
+                qty = self._scale_label_qty(
+                    {**product, 'sell_price': self._current_price(product)}, label)
                 if qty:
                     self._clear_pending_state()
                     self._add_to_basket(product, qty)
@@ -1462,6 +1473,12 @@ class POSScreen(QMainWindow):
             return 0.0
         return round(label['price'] / sell, 3)
 
+    def _current_price(self, product: dict) -> float:
+        """The special price if one is running and cheaper, else the normal price."""
+        normal = float(product.get('sell_price') or 0)
+        special = offers_model.special_price(self._specials, product.get('barcode'))
+        return special if special is not None and special < normal else normal
+
     def _add_to_basket(self, product: dict, qty: float):
         barcode = product['barcode']
         for item in self._basket:
@@ -1470,14 +1487,19 @@ class POSScreen(QMainWindow):
                 self._refresh_basket_table()
                 return
 
-        self._basket.append({
+        line = {
             'barcode':      barcode,
             'description':  product['description'],
             'qty':          qty,
-            'unit_price':   float(product['sell_price']),
+            'unit_price':   self._current_price(product),
             'tax_rate':     float(product.get('tax_rate', 10.0)),
             'price_reason': '',
-        })
+        }
+        normal = float(product['sell_price'])
+        if line['unit_price'] < normal:
+            line['price_reason'] = 'Special'
+            line['normal_price'] = normal
+        self._basket.append(line)
         self._refresh_basket_table()
 
     def _void_selected(self):
@@ -1525,12 +1547,15 @@ class POSScreen(QMainWindow):
         self._basket = [i for i in self._basket if not i.get('is_bundle_discount')]
 
         # Largest required_qty first — higher tiers get first pick of units
-        sorted_bundles = sorted(self._bundles, key=lambda b: int(b['required_qty']), reverse=True)
+        sorted_bundles = sorted((b for b in self._bundles if offers_model.is_current(b)),
+                                key=lambda b: int(b['required_qty']), reverse=True)
 
-        # Pool of remaining scans per barcode not yet consumed by a bundle
-        available = {}
-        for item in self._basket:
-            available[item['barcode']] = available.get(item['barcode'], 0.0) + item['qty']
+        # Scans on each line not yet consumed by a bundle. Per line, because one
+        # product can be on two lines at different prices.
+        available = [item['qty'] for item in self._basket]
+        real_lines = list(self._basket)
+        for item in real_lines:
+            item.pop('discount', None)   # this line's share of any bundle discount
 
         for bundle in sorted_bundles:
             eligible_map = {e['barcode']: int(e.get('unit_qty', 1)) for e in bundle['eligible']}
@@ -1538,8 +1563,8 @@ class POSScreen(QMainWindow):
 
             # Total available base units for this bundle from the remaining pool
             total_units = sum(
-                available.get(bc, 0.0) * uq
-                for bc, uq in eligible_map.items()
+                available[n] * eligible_map[item['barcode']]
+                for n, item in enumerate(real_lines) if item['barcode'] in eligible_map
             )
 
             complete = int(total_units // required)
@@ -1549,19 +1574,25 @@ class POSScreen(QMainWindow):
             # Calculate normal price and consume units from pool
             remaining = float(complete * required)
             normal_total = 0.0
-            for item in self._basket:
+            value_by_rate = {}   # GST rate -> value of the units in this deal
+            used = []            # (line, value of its units in this deal)
+            for n, item in enumerate(real_lines):
                 if remaining <= 0:
                     break
                 bc = item['barcode']
                 if bc not in eligible_map:
                     continue
                 uq = eligible_map[bc]
-                avail_units = available.get(bc, 0.0) * uq
+                avail_units = available[n] * uq
                 take_units = min(avail_units, remaining)
                 take_scans = take_units / uq
                 normal_total += take_scans * item['unit_price']
+                rate = item.get('tax_rate', 10.0)
+                value_by_rate[rate] = value_by_rate.get(rate, 0.0) + take_scans * item['unit_price']
+                if take_scans > 0:
+                    used.append((item, take_scans * item['unit_price']))
                 remaining -= take_units
-                available[bc] = available.get(bc, 0.0) - take_scans  # consume from pool
+                available[n] -= take_scans  # consume from pool
 
             bundle_total = complete * float(bundle['price'])
             discount = round(bundle_total - normal_total, 2)  # negative = savings
@@ -1569,15 +1600,37 @@ class POSScreen(QMainWindow):
             if discount >= 0:
                 continue
 
-            self._basket.append({
-                'barcode':            f"__BUNDLE_{bundle['id']}__",
-                'description':        f"🎁  {bundle['name']}  ({complete} × {required} units)",
-                'qty':                1,
-                'unit_price':         discount,
-                'tax_rate':           10.0,
-                'price_reason':       '',
-                'is_bundle_discount': True,
-            })
+            # One discount line per GST rate, shared by value, so GST-free
+            # items in a deal don't have GST taken off them.
+            name = f"🎁  {bundle['name']}  ({complete} × {required} units)"
+            rates = sorted((r for r in value_by_rate if value_by_rate[r] > 0), reverse=True)
+            left = discount
+            for n, rate in enumerate(rates):
+                share = (left if n == len(rates) - 1
+                         else round(discount * value_by_rate[rate] / normal_total, 2))
+                left = round(left - share, 2)
+                if not share:
+                    continue
+                in_rate = [(line, value) for line, value in used
+                           if line.get('tax_rate', 10.0) == rate]
+                unshared = -share
+                for k, (line, value) in enumerate(in_rate):
+                    part = (unshared if k == len(in_rate) - 1
+                            else round(-share * value / value_by_rate[rate], 2))
+                    unshared = round(unshared - part, 2)
+                    line['discount'] = round(line.get('discount', 0) + part, 2)
+                label = name
+                if len(rates) > 1:
+                    label += "  [GST items]" if rate > 0 else "  [GST-free items]"
+                self._basket.append({
+                    'barcode':            f"__BUNDLE_{bundle['id']}__",
+                    'description':        label,
+                    'qty':                1,
+                    'unit_price':         share,
+                    'tax_rate':           rate,
+                    'price_reason':       '',
+                    'is_bundle_discount': True,
+                })
 
     def _refresh_basket_table(self):
         # Only re-evaluate bundle discounts when real basket items have changed.
@@ -1726,12 +1779,14 @@ class POSScreen(QMainWindow):
             # Reprice the whole line
             item['unit_price']   = new_price
             item['price_reason'] = new_reason
+            item.pop('normal_price', None)
         else:
             # Split: reduce original line, insert new repriced line below it
             new_item = copy.copy(item)
             new_item['qty']          = round(adj_qty, 3)
             new_item['unit_price']   = new_price
             new_item['price_reason'] = new_reason
+            new_item.pop('normal_price', None)
 
             item['qty'] = round(item['qty'] - adj_qty, 3)
 
@@ -2128,6 +2183,12 @@ class POSScreen(QMainWindow):
             'tax_rate':     l['tax_rate'],
             'price_reason': l.get('price_reason', ''),
         } for l in held['lines']]
+        # Held lines keep their price; recover the normal price for the receipt.
+        for line in self._basket:
+            if line['price_reason'] == 'Special':
+                product = product_model.get_by_barcode(line['barcode'])
+                if product and float(product['sell_price']) > line['unit_price']:
+                    line['normal_price'] = float(product['sell_price'])
         self._apply_bundles()
         self._refresh_basket_table()
         self._scan_input.setFocus()

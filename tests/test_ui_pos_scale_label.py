@@ -15,7 +15,8 @@ PRODUCT = {'barcode': '9300000140140', 'description': 'Seedless Watermelon',
 def _mock_background_sync():
     with patch.object(bop, 'sync_product_cache', return_value=0), \
          patch.object(bop, 'get_store_info', return_value=None), \
-         patch.object(bop, 'fetch_bundles', return_value=[]), \
+         patch.object(bop, 'fetch_bundles', return_value=None), \
+         patch.object(bop, 'fetch_specials', return_value=None), \
          patch.object(bop, 'check_health', return_value=False):
         yield
 

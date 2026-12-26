@@ -182,11 +182,7 @@ class TransactionDetailDialog(QDialog):
                     color=_DIM,
                 ))
             else:
-                refunded = txn_model.get_refunded_qty_by_barcode(self._txn['reference'])
-                remaining = any(
-                    refunded.get(l['barcode'], 0.0) < l['qty'] - 1e-9 for l in lines
-                )
-                if remaining:
+                if txn_model.get_refundable_lines(self._txn):
                     refund_btn = QPushButton("↩  Refund")
                     refund_btn.setFixedHeight(34)
                     refund_btn.setStyleSheet(f"""

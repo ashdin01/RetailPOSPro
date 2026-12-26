@@ -7,8 +7,8 @@ reaches this dialog — TransactionDetailDialog shows a manual-refund note
 instead. See models.transaction.create_refund for why refunds are stored as
 negative-signed transactions rather than a new status value.
 
-Per-line refund quantities are capped locally at what get_refunded_qty_by_barcode
-says remains un-refunded, purely so staff can't even try to over-refund from the
+Refund amounts are what the customer paid, after any bundle discount, and
+quantities are capped at what get_refundable_lines says remains un-refunded, purely so staff can't even try to over-refund from the
 UI — BackOfficePro independently re-validates against its own stock_movements
 ledger regardless when the refund syncs, and rejects (409) anything that slips
 through.
@@ -61,13 +61,7 @@ class RefundDialog(QDialog):
         self._minus_btns: dict[int, QPushButton] = {}
         self._plus_btns:  dict[int, QPushButton] = {}
 
-        lines = txn_model.get_lines(original_txn['id'])
-        refunded = txn_model.get_refunded_qty_by_barcode(original_txn['reference'])
-        self._refundable = [
-            {**l, 'remaining': l['qty'] - refunded.get(l['barcode'], 0.0)}
-            for l in lines
-        ]
-        self._refundable = [l for l in self._refundable if l['remaining'] > 1e-9]
+        self._refundable = txn_model.get_refundable_lines(original_txn)
 
         self._build()
 
@@ -87,7 +81,7 @@ class RefundDialog(QDialog):
         self._table = QTableWidget()
         self._table.setColumnCount(5)
         self._table.setHorizontalHeaderLabels(
-            ["Description", "Sold", "Remaining", "Unit Price", "Refund Qty"]
+            ["Description", "Sold", "Remaining", "Paid Each", "Refund Qty"]
         )
         hh = self._table.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -229,8 +223,9 @@ class RefundDialog(QDialog):
             qty = self._qty_values[r]
             if qty <= 0:
                 continue
+            # A share of what was paid, so refunding everything returns it exactly.
+            line_total = round(line['paid_left'] * qty / line['remaining'], 2)
             unit_price = line['unit_price']
-            line_total = round(qty * unit_price, 2)
             result.append({
                 'barcode':     line['barcode'],
                 'description': line['description'],

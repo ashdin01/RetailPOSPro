@@ -55,7 +55,8 @@ def test_delayed_sync_sends_the_time_the_sale_was_rung_up(qtbot, test_db, monkey
     monkeypatch.setattr(bop, 'post_sale', lambda data: sent.append(data) or {'ok': True})
     with patch.object(bop, 'sync_product_cache', return_value=0), \
          patch.object(bop, 'get_store_info', return_value=None), \
-         patch.object(bop, 'fetch_bundles', return_value=[]), \
+         patch.object(bop, 'fetch_bundles', return_value=None), \
+         patch.object(bop, 'fetch_specials', return_value=None), \
          patch.object(bop, 'check_health', return_value=False):
         from views.pos_screen import POSScreen
         screen = POSScreen(operator={'id': 1, 'username': 'alice', 'full_name': 'Alice'})

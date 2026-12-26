@@ -149,6 +149,8 @@ class CustomerDisplay(QMainWindow):
                 else:
                     qty = it.get('qty', 1)
                     label_text = f"{qty:g} × {it.get('description', '')}"
+                    if it.get('normal_price'):
+                        label_text += f"  (Special, was {currency(it['normal_price'])})"
                     amount_text = currency(qty * it.get('unit_price', 0.0))
                 row = QLabel(f"{label_text}    {amount_text}")
                 row.setStyleSheet(f"font-size: 22px; color: {_TEXT};")

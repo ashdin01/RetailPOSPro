@@ -103,7 +103,8 @@ CREATE TABLE IF NOT EXISTS transaction_lines (
     qty            REAL NOT NULL,
     unit_price     REAL NOT NULL,
     tax_rate       REAL NOT NULL DEFAULT 10.0,
-    line_total     REAL NOT NULL
+    line_total     REAL NOT NULL,
+    discount       REAL NOT NULL DEFAULT 0   -- share of a bundle discount, for refunds
 );
 
 CREATE INDEX IF NOT EXISTS idx_lines_transaction ON transaction_lines(transaction_id);
@@ -206,6 +207,15 @@ def _run_migrations(conn):
         if 'refund_restock' not in t_cols:
             conn.execute("ALTER TABLE transactions ADD COLUMN refund_restock INTEGER")
         conn.execute("UPDATE settings SET value='7' WHERE key='schema_version'")
+        conn.commit()
+        version = 7
+
+    if version < 8:
+        tl_cols = {r[1] for r in conn.execute("PRAGMA table_info(transaction_lines)").fetchall()}
+        if 'discount' not in tl_cols:
+            conn.execute(
+                "ALTER TABLE transaction_lines ADD COLUMN discount REAL NOT NULL DEFAULT 0")
+        conn.execute("UPDATE settings SET value='8' WHERE key='schema_version'")
         conn.commit()
 
 

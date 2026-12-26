@@ -404,7 +404,7 @@ def fetch_bundles() -> list | None:
     Each bundle: {id, name, required_qty, price, eligible: [{barcode, unit_qty}]}
     """
     try:
-        r = requests.get(f"{_api_url()}/api/v1/bundles",
+        r = requests.get(f"{_api_url()}/api/v1/bundles", params={'upcoming': 1},
                          headers=_api_headers(), timeout=_TIMEOUT,
                          verify=_ssl_verify())
         if r.status_code == 200:
@@ -412,6 +412,24 @@ def fetch_bundles() -> list | None:
         logging.warning("[BOP API] fetch_bundles HTTP %s", r.status_code)
     except Exception as e:
         logging.warning("[BOP API] fetch_bundles: %s", e)
+    return None
+
+
+def fetch_specials() -> list | None:
+    """
+    Fetch running and upcoming specials from BackOfficePro.
+    Returns None if offline/error, including a BackOfficePro too old to have them.
+    Each special: {id, name, start_date, end_date, items: [{barcode, price}]}
+    """
+    try:
+        r = requests.get(f"{_api_url()}/api/v1/specials",
+                         headers=_api_headers(), timeout=_TIMEOUT,
+                         verify=_ssl_verify())
+        if r.status_code == 200:
+            return r.json()
+        logging.warning("[BOP API] fetch_specials HTTP %s", r.status_code)
+    except Exception as e:
+        logging.warning("[BOP API] fetch_specials: %s", e)
     return None
 
 
